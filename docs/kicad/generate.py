@@ -25,6 +25,7 @@ KLIB = '/usr/share/kicad/symbols'
 G = 1.27
 DATE = '2026-12-20'
 AUTHOR = 'Waldeck Schutzer'
+LICENCE = 'Licence: CERN-OHL-S-2.0. Source: github.com/wschutzer/nrf24-mqtt-bridge'
 
 
 def uid():
@@ -242,7 +243,7 @@ class Sch:
                           f'(effects (font (size {size} {size})) (justify left top)) (uuid {q(uid())}))')
 
     def write(self, path):
-        cm = ' '.join(f'(comment {i + 1} {q(c)})' for i, c in enumerate(self.comments))
+        cm = ' '.join(f'(comment {i + 1} {q(c)})' for i, c in enumerate(self.comments + [LICENCE]))
         doc = (f'(kicad_sch (version 20250114) (generator "eeschema") (generator_version "9.0")\n'
                f'(uuid {q(self.root)})\n(paper "A4")\n'
                f'(title_block (title {q(self.title)}) (date {q(DATE)}) (rev "1") (company {q(AUTHOR)}) {cm})\n'

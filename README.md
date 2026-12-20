@@ -151,7 +151,12 @@ plus the system packages `python3-spidev`, `python3-lgpio` and `python3-paho-mqt
 
 Copyright (C) 2026 Waldeck Schutzer
 
-This project (bridge, firmware, tools and schematics) is free software: you can redistribute it
-and/or modify it under the terms of the GNU General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option) any later version. It is
-distributed WITHOUT ANY WARRANTY. See [LICENSE](LICENSE).
+- **Software** (the bridge in `rust/`, the station firmware, the Python tools, `install.sh` and
+  `docs/kicad/generate.py`): GNU General Public License, version 3 or (at your option) any later
+  version. See [LICENSE](LICENSE).
+- **Hardware designs** (the schematics in `docs/kicad/`, `docs/pi-hat-schematic.pdf`,
+  `docs/station-schematic.pdf` and `docs/wiring-bluepill.*`): CERN Open Hardware Licence Version 2,
+  Strongly Reciprocal (CERN-OHL-S-2.0). See [docs/kicad/LICENSE](docs/kicad/LICENSE).
+  Source location: https://github.com/wschutzer/nrf24-mqtt-bridge
+
+Both are distributed WITHOUT ANY WARRANTY, to the extent permitted by the licences.
