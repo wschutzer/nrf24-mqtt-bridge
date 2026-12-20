@@ -146,3 +146,12 @@ plus the system packages `python3-spidev`, `python3-lgpio` and `python3-paho-mqt
 - **OTA:** station1 had working, unattended updates over the radio, with backup, trial boot and
   rollback. A mesh network (RF24Mesh) with relays and OTA for a roof-mounted solar-boiler node is
   planned but not built.
+
+## License
+
+Copyright (C) 2026 Waldeck Schutzer
+
+This project (bridge, firmware, tools and schematics) is free software: you can redistribute it
+and/or modify it under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any later version. It is
+distributed WITHOUT ANY WARRANTY. See [LICENSE](LICENSE).

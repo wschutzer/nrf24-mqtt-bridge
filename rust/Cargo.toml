@@ -3,6 +3,7 @@ name = "nrf24-bridge"
 version = "1.0.0"
 edition = "2024"
 description = "nRF24L01 sensor station -> MQTT bridge for the Raspberry Pi (native, no Python)"
+license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
