@@ -25,16 +25,20 @@ stations and publishes them to the home MQTT broker. The bridge is a native Rust
 | `link.py` | Radio-only control of station1: monitor, sweeps, soak tests, OTA. Shares the radio with the running bridge. |
 | `rf_monitor.py` + `ble_sniff.py`, `ble_track.py` | 2.4 GHz GUI scanner: spectrum/waterfall, BLE decoder, nRF24 sniffer. |
 | `scan.py`, `test_radio.py` | Quick channel scan and SPI/register check of the Pi's radio. |
-| `docs/wiring-bluepill.html/.pdf` | Station wiring sheet. |
+| `docs/pi-hat-schematic.pdf`, `docs/station-schematic.pdf` | **Schematics** of the Pi HAT and the station (exported from KiCad). |
+| `docs/kicad/` | The KiCad 9 projects (`pi-hat/`, `station/`), the project symbol library, and `generate.py`, which made them and checks every net and the ERC. |
+| `docs/wiring-bluepill.html/.pdf` | Station wiring sheet with a drawing of the board. It predates the BH1750, so use the schematic for that. |
 
 ## Hardware
 
 **Pi radio** (physical header pins): GND 20, VCC 17 (3.3 V), CE 15 (GPIO22), CSN 24 (CE0), SCK 23,
 MOSI 19, MISO 21, IRQ 18 (GPIO24, used by the bridge to sleep until a packet arrives).
 The Pi's 3.3 V pin could not power the radio (it latched up), so the radio sits on a HAT with its
-own 3.3 V regulator and caps. Every module needs 10–100 µF across VCC/GND, close to its pins.
+own AMS1117-3.3 regulator. It takes the 5V pins and uses the datasheet capacitors, 10 µF in and
+22 µF tantalum out. A 100 µF capacitor sits right at the nRF24 socket. See
+`docs/pi-hat-schematic.pdf`.
 
-**Station:** see `docs/wiring-bluepill.pdf`. In short:
+**Station:** see `docs/station-schematic.pdf`. In short:
 - nRF24 on SPI1, with CSN PA4 and CE PB0.
 - BME280 and BH1750 share I2C2 (SCL PB10, SDA PB11).
 - The cell is sensed on PA1 (1M/1M divider) and the panel on PA0 (2M/1M divider).

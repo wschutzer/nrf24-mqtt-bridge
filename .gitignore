@@ -24,3 +24,10 @@ results/
 
 # personal helper (resumes a Claude Code session)
 resume.sh
+
+# KiCad local files (created when the projects are opened)
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.lck
+\#auto_saved_files#
