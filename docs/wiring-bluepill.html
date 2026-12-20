@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Station bme280 wiring</title>
+<meta name="claude:search" content="Wiring diagram for a solar sensor station: a Blue Pill STM32F103 board connected to a four-pin BME280 temperature, humidity and pressure sensor on I2C2 and an nRF24L01+ radio on SPI1, powered by a lithium cell through an MPPT solar charger, with resistor dividers that let it measure the cell and panel voltages. Shows each wire colour-coded by signal, with pin tables and build notes. A schematic-style hookup sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: exact, calm engineering hookup sheet.
+   IDEA: a datasheet page — title strip, one large drawing, pin tables.
+   PICTURE: the Blue Pill to scale with both modules wired by colour.
+   COLOUR and TYPE: cobalt strip, white page, wire colours carry meaning; Space Grotesk + Inter.
+   LAYOUT: strip, full-width figure, legend, two tables side by side, notes. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#111,#e8ebf5);--muted:light-dark(#555,#9aa3ba);
+ --zone:light-dark(#eef2ff,#141a2e);--rule:light-dark(#d5dbef,#262e48);--strip:#1240e0;
+ --v33:light-dark(#d4241c,#ff5a50);--bat:light-dark(#c2006b,#ff5cb0);--sck:light-dark(#1240e0,#6f93ff);
+ --mosi:light-dark(#0a8a4f,#3fd28c);--miso:light-dark(#7b33c9,#b98cff);--cs:light-dark(#d66a00,#ffa040);
+ --ce:light-dark(#00839e,#3fd0ec);--irq:light-dark(#8a5a12,#d9a352);--adc:light-dark(#5a6b00,#c3d84a);--sda:light-dark(#a87400,#f2c94c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.strip{background:var(--strip);color:#fff;padding:22px max(5vw,16px) 20px}
+.strip h1{font:600 clamp(26px,3.4vw,40px)/1.05 "Space Grotesk",Inter,sans-serif;margin:0;text-wrap:balance}
+.strip p{margin:8px 0 0;opacity:.9;max-width:70ch}
+.band{padding:clamp(20px,3vw,40px) max(5vw,16px);max-width:1240px;margin:0 auto}
+figure{margin:0}
+.dia{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{color:var(--muted);font-size:14px;margin-top:8px}
+.w{fill:none;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.gnd{stroke:var(--ink)}.v33{stroke:var(--v33)}.bat{stroke:var(--bat)}.sck{stroke:var(--sck)}.mosi{stroke:var(--mosi)}
+.miso{stroke:var(--miso)}.cs{stroke:var(--cs)}.ce{stroke:var(--ce)}.irq{stroke:var(--irq)}.adc{stroke:var(--adc)}
+.sda{stroke:var(--sda)}.dot{fill:var(--ink)}
+.lt{font:11px Inter,sans-serif;fill:currentColor}.lw{font:11px Inter,sans-serif;fill:#fff}
+.lb{font:600 14px "Space Grotesk",sans-serif;fill:#fff}.lbk{font:600 13px "Space Grotesk",sans-serif;fill:currentColor}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:14px 0 0;padding:0;list-style:none;font-size:14px}
+.legend i{display:inline-block;width:22px;height:4px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:20px}
+.panel{background:var(--zone);border-radius:6px;padding:16px 18px}
+.panel h2{font:600 19px/1.2 "Space Grotesk",sans-serif;margin:0 0 10px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--muted)}
+td b{white-space:nowrap}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline}
+.hdr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;max-width:260px;margin-top:12px;font-size:13px}
+.hdr span{background:var(--bg);border:1px solid var(--rule);border-radius:4px;padding:4px 8px}
+ol{padding-left:1.3em;margin:0}li{margin:6px 0;max-width:80ch}
+h2.sec{font:600 22px/1.2 "Space Grotesk",sans-serif;margin:0 0 12px}
+@media(max-width:600px){table{font-size:13px}}
+@page{size:A4;margin:10mm}
+@media print{:root{color-scheme:light}body{font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}.strip{padding:12px 16px}.strip h1{font-size:24px}.band{padding:10px 0;max-width:none}.panel,figure,li{break-inside:avoid}.panel{padding:10px 12px}table{font-size:11px}th,td{padding:3px 6px}.legend{font-size:11px;margin-top:6px}figcaption{font-size:11px}}
+</style>
+</head>
+<body>
+<header class="strip">
+<h1>Station bme280 wiring: Blue Pill + BME280 + nRF24 + lithium cell</h1>
+<p>Each module uses the hardware bus on the pins nearest to it: the nRF24 on SPI1 (PA4–PA7) and the four-pin BME280 on I2C2 (PB10/PB11). Both sit on the bottom row next to its 3.3 V and GND pins. Pin names are printed on the board, so wire by name.</p>
+</header>
+
+<main>
+<section class="band">
+<figure>
+<svg class="dia" id="dia" viewBox="0 0 1000 660" role="img" aria-label="Blue Pill wiring: BME280 on PB10 and PB11 (I2C2) below the board, nRF24 on PA4 to PA7, PB0 and PB1 below it, both powered from the bottom-row 3.3 V and GND pins; MPPT solar charger with cell and panel feeding the 5V pin; solar panel divider into PA0 and cell divider into PA1.">
+ <!-- Solar panel -->
+ <rect x="560" y="30" width="220" height="70" rx="4" fill="#1b2440"/>
+ <g stroke="#3d4c7a" stroke-width="1"><path d="M615 30V100M670 30V100M725 30V100M560 65H780"/></g>
+ <text class="lw" x="580" y="52">Solar panel</text><text class="lw" x="580" y="88">6 V · 1 W</text>
+ <text class="lt" x="708" y="116">+</text><text class="lt" x="756" y="116">−</text>
+ <!-- Cell -->
+ <rect x="850" y="50" width="120" height="40" rx="8" fill="#3a6b4a"/><rect x="970" y="62" width="6" height="16" rx="2" fill="#3a6b4a"/>
+ <text class="lw" x="910" y="74" text-anchor="middle">18650 Li-ion</text>
+ <text class="lt" x="868" y="116">+</text><text class="lt" x="966" y="116">−</text>
+ <!-- MPPT charger -->
+ <rect x="690" y="150" width="280" height="72" rx="4" fill="#26282e"/>
+ <text class="lb" x="830" y="184" text-anchor="middle">MPPT solar charger</text>
+ <text class="lw" x="720" y="166" text-anchor="middle">PV+</text><text class="lw" x="750" y="166" text-anchor="middle">PV−</text>
+ <text class="lw" x="880" y="166" text-anchor="middle">B+</text><text class="lw" x="950" y="166" text-anchor="middle">B−</text>
+ <text class="lw" x="822" y="214" text-anchor="middle">LOAD+</text><text class="lw" x="864" y="214" text-anchor="middle">LOAD−</text>
+ <path class="w bat" d="M720 100V150"/><path class="w gnd" d="M750 100V150"/>
+ <path class="w bat" d="M880 90V150"/><path class="w gnd" d="M950 90V150"/>
+ <path class="w bat" d="M822 222V296"/><path class="w gnd" d="M858 222V296"/>
+ <text class="lt" x="816" y="262" text-anchor="end">LOAD+</text>
+
+ <!-- Blue Pill -->
+ <rect x="140" y="335" width="34" height="50" rx="3" fill="#9aa0a8"/>
+ <text class="lt" x="157" y="400" text-anchor="middle">USB</text>
+ <rect x="170" y="280" width="800" height="160" rx="6" fill="#1d4fb8"/>
+ <text class="lb" x="560" y="356" text-anchor="middle">Blue Pill · STM32F103C8</text>
+ <text class="lw" x="612" y="376" text-anchor="middle">SPI1 → nRF24 · I2C2 → BME280 · PA0 → panel voltage · PA1 → cell voltage</text>
+ <rect x="230" y="342" width="26" height="16" rx="2" fill="#222"/><text class="lw" x="262" y="354">4A2D regulator (keep)</text>
+ <rect x="232" y="370" width="10" height="8" fill="#d33"/><path d="M228 366l18 16M246 366l-18 16" stroke="#fff" stroke-width="2"/>
+ <text class="lw" x="262" y="380">power LED: remove</text>
+ <g id="swd"></g>
+ <g id="pins"></g>
+
+ <!-- nRF24 -->
+ <path class="w gnd" d="M246 424V560"/><path class="w v33" d="M282 424V560"/>
+ <path class="w irq" d="M426 424V560"/><path class="w ce" d="M462 424V560"/><path class="w mosi" d="M498 424V560"/>
+ <path class="w miso" d="M534 424V560"/><path class="w sck" d="M570 424V560"/><path class="w cs" d="M606 424V560"/>
+ <path class="w gnd" d="M246 458H259"/><path class="w v33" d="M269 458H282"/>
+ <path d="M259 448V468M269 448V468" stroke="currentColor" stroke-width="3"/>
+ <circle class="dot" cx="246" cy="458" r="4.5"/><circle class="dot" cx="282" cy="458" r="4.5"/>
+ <text class="lt" x="236" y="458" text-anchor="end">10–47 µF</text><text class="lt" x="236" y="472" text-anchor="end">+ 100 nF</text>
+ <!-- BME280, 4-pin I2C -->
+ <path class="w sda" d="M354 424V468"/><path class="w sck" d="M390 424V468"/>
+ <path class="w v33" d="M282 495H300"/><path class="w gnd" d="M246 530H300"/>
+ <circle class="dot" cx="282" cy="495" r="4.5"/><circle class="dot" cx="246" cy="530" r="4.5"/>
+ <rect x="300" y="468" width="110" height="80" rx="4" fill="#5b3496"/>
+ <rect x="386" y="522" width="16" height="16" rx="2" fill="#c9c9cf"/>
+ <g text-anchor="middle"><text class="lw" x="354" y="482">SDA</text><text class="lw" x="390" y="482">SCL</text></g>
+ <text class="lw" x="306" y="499">VCC</text><text class="lw" x="306" y="534">GND</text>
+ <text class="lb" x="362" y="515" text-anchor="middle">BME280</text>
+ <rect x="226" y="560" width="420" height="72" rx="4" fill="#1f5e37"/>
+ <path d="M646 572h40v10h-30v10h30v10h-30v10h30v10h-40" fill="none" stroke="#c9a640" stroke-width="3"/>
+ <g text-anchor="middle"><text class="lw" x="246" y="576">GND</text><text class="lw" x="282" y="576">VCC</text><text class="lw" x="426" y="576">IRQ</text><text class="lw" x="462" y="576">CE</text><text class="lw" x="498" y="576">MOSI</text><text class="lw" x="534" y="576">MISO</text><text class="lw" x="570" y="576">SCK</text><text class="lw" x="606" y="576">CSN</text></g>
+ <text class="lb" x="436" y="616" text-anchor="middle">nRF24L01+ (PCB antenna)</text>
+
+ <!-- Panel voltage divider on PA0: Panel+ -> 2M -> PA0 -> 1M -> GND, 100 nF PA0 -> GND -->
+ <path class="w adc" d="M750 424V470H860M900 470H920"/>
+ <circle class="dot" cx="780" cy="470" r="4.5"/><circle class="dot" cx="820" cy="470" r="4.5"/>
+ <path class="w adc" d="M780 470V486M780 514V536"/><rect x="772" y="486" width="16" height="28" fill="none" stroke="currentColor" stroke-width="2.5"/>
+ <path class="w adc" d="M820 470V496M820 504V536"/><path d="M808 496H832M808 504H832" stroke="currentColor" stroke-width="3"/>
+ <rect x="860" y="462" width="40" height="16" fill="none" stroke="currentColor" stroke-width="2.5"/>
+ <g stroke="currentColor" stroke-width="2.5"><path d="M768 536H792M773 542H787M777 548H783"/><path d="M808 536H832M813 542H827M817 548H823"/></g>
+ <text class="lt" x="880" y="455" text-anchor="middle">2 MΩ</text><text class="lt" x="766" y="504" text-anchor="end">1 MΩ</text><text class="lt" x="838" y="504">100 nF</text>
+ <path class="w bat" d="M920 470H934"/><text class="lbk" x="940" y="475">Panel+</text>
+ <!-- Cell voltage divider on PA1: Cell+ (charger B+) -> 1M -> PA1 -> 1M -> GND, 100 nF PA1 -> GND -->
+ <path class="w adc" d="M714 424V585H860M900 585H920"/>
+ <circle class="dot" cx="780" cy="585" r="4.5"/><circle class="dot" cx="820" cy="585" r="4.5"/>
+ <path class="w adc" d="M780 585V600M780 628V640"/><rect x="772" y="600" width="16" height="28" fill="none" stroke="currentColor" stroke-width="2.5"/>
+ <path class="w adc" d="M820 585V608M820 616V640"/><path d="M808 608H832M808 616H832" stroke="currentColor" stroke-width="3"/>
+ <rect x="860" y="577" width="40" height="16" fill="none" stroke="currentColor" stroke-width="2.5"/>
+ <g stroke="currentColor" stroke-width="2.5"><path d="M768 640H792M773 646H787M777 652H783"/><path d="M808 640H832M813 646H827M817 652H823"/></g>
+ <text class="lt" x="880" y="570" text-anchor="middle">1 MΩ</text><text class="lt" x="766" y="618" text-anchor="end">1 MΩ</text><text class="lt" x="838" y="616">100 nF</text>
+ <path class="w bat" d="M920 585H934"/><text class="lbk" x="940" y="590">Cell+</text>
+</svg>
+<figcaption>Pins are drawn in wiring order. The nRF24's physical 2×4 header layout is in the table below. GND is drawn black (light in dark mode); the BME280 takes its power from the radio's 3.3 V and GND wires (dots), and its GND wire crosses the 3.3 V wire without connecting.</figcaption>
+</figure>
+<ul class="legend" id="legend"></ul>
+</section>
+
+<section class="band">
+<div class="grid">
+ <div class="panel">
+  <h2>nRF24L01+ → SPI1</h2>
+  <table><thead><tr><th>Module pin</th><th>Blue Pill</th><th>Function</th></tr></thead><tbody id="t-nrf"></tbody></table>
+  <div class="hdr" aria-label="nRF24 header, component side up, antenna pointing away">
+   <span>1 GND</span><span>2 VCC</span><span>3 CE</span><span>4 CSN</span><span>5 SCK</span><span>6 MOSI</span><span>7 MISO</span><span>8 IRQ</span>
+  </div>
+  <p style="font-size:13px;color:var(--muted);margin:6px 0 0">Header seen from the component side, antenna pointing away. Pin 1 has the square pad.</p>
+ </div>
+ <div class="panel">
+  <h2>BME280 (4-pin) → I2C2</h2>
+  <table><thead><tr><th>Module pin</th><th>Blue Pill</th><th>Function</th></tr></thead><tbody id="t-bme"></tbody></table>
+  <h2 style="margin-top:18px">Power, cell and panel voltage</h2>
+  <table><thead><tr><th>From</th><th>To</th><th>Note</th></tr></thead><tbody id="t-pwr"></tbody></table>
+ </div>
+</div>
+</section>
+
+<section class="band">
+<h2 class="sec">Build notes</h2>
+<ol>
+ <li><b>Radio power:</b> feed the module's 3.3 V VCC pin directly from the Blue Pill's 3.3 V rail. If your module or its adapter has an AMS1117, bypass or remove it. Don't feed its 5 V input.</li>
+ <li><b>Capacitor at the radio:</b> 10–47 µF plus 100 nF, soldered right at the module's VCC and GND pins. The MCU shares this rail, so TX bursts must not sag it.</li>
+ <li><b>Blue Pill:</b> remove the power LED. Keep the 4A2D (XC6204) regulator: the cell feeds the 5V pin.</li>
+ <li><b>BME280 module:</b> the four-pin I²C module already carries the pull-up resistors and fixes the address (0x76, or 0x77 on some boards). The firmware will probe both. If the module has its own small regulator, 3.3 V at its VCC still works (it passes through at about 3.2 V). The firmware also checks the chip ID: 0x60 is a BME280, while 0x58 is a BMP280, which has no humidity sensor.</li>
+ <li><b>I²C on the F103:</b> the chip's hardware I²C has a known lock-up bug. The firmware will drive PB10/PB11 in software, or reset the bus when it hangs, so the wiring doesn't change either way.</li>
+ <li><b>USB:</b> don't plug in USB while the cell is connected: the USB 5 V may feed back into the charger and cell. Program through the SWD header (ST-Link) at the end of the board.</li>
+ <li><b>Pins kept free on purpose:</b> PA13/PA14 (SWD), PA11/PA12 (USB), PB3/PB4 (JTAG after reset), PC13–PC15 (weak outputs, crystal). PB2 is BOOT1.</li>
+ <li><b>Charger and protection:</b> take the station's supply from the MPPT charger's load output if it has one, ideally with low-voltage cutoff. If it doesn't, wire straight to the cell. Either way, make sure something protects the cell from over-discharge: the charger, a protection board, or a protected 18650.</li>
+ <li><b>Panel voltage divider:</b> take Panel + from the charger's PV+ terminal. Its ground side must be the station's GND: check with a meter that the charger's PV− is connected to B− and LOAD− (most are). If the charger switches PV− instead, the reading will be wrong. Take the cell divider's top from the cell's + (charger B+), not from LOAD+, so it still reads the cell when the load output is off. The ÷3 divider keeps PA0 below 3.3 V up to a 9.9 V panel. After fitting it, set <code>HAVE_SOL_SENSE</code> to 1 in the firmware (<code>HAVE_BAT_SENSE</code> for the cell divider) and upload. MQTT then reports <code>sol</code> (and <code>bat</code>) as volts × 100.</li>
+ <li><b>Cold:</b> if the box can freeze, make sure the charger stops charging below 0 °C (some MPPT chargers take an NTC thermistor). Otherwise the firmware can use the BME280's temperature, if the charger has an enable input.</li>
+</ol>
+</section>
+</main>
+
+<script>
+{
+const X=i=>210+36*i;
+const top=['B12','B13','B14','B15','A8','A9','A10','A11','A12','A15','B3','B4','B5','B6','B7','B8','B9','5V','G','3.3'];
+const bot=['G','G','3.3','R','B11','B10','B1','B0','A7','A6','A5','A4','A3','A2','A1','A0','C15','C14','C13','VB'];
+const usedTop=new Set(['5V','G']),usedBot=new Set([1,2,4,5,6,7,8,9,10,11,14,15]);
+let s='';
+top.forEach((n,i)=>{const u=usedTop.has(n)&&!(n==='G'&&i!==18);s+=`<circle cx="${X(i)}" cy="296" r="${u?6:4.5}" fill="${u?'#f4d27a':'#9fb3e6'}" stroke="#0d2a6b" stroke-width="1.5"/><text class="lw" x="${X(i)}" y="318" text-anchor="middle">${n}</text>`});
+bot.forEach((n,i)=>{const u=usedBot.has(i);s+=`<circle cx="${X(i)}" cy="424" r="${u?6:4.5}" fill="${u?'#f4d27a':'#9fb3e6'}" stroke="#0d2a6b" stroke-width="1.5"/><text class="lw" x="${X(i)}" y="408" text-anchor="middle">${n}</text>`});
+document.getElementById('pins').innerHTML=s;
+document.getElementById('swd').innerHTML=['3V3','IO','CLK','GND'].map((n,i)=>`<rect x="944" y="${318+i*24}" width="12" height="12" fill="#f4d27a" stroke="#0d2a6b"/><text class="lw" x="938" y="${328+i*24}" text-anchor="end">${n}</text>`).join('')+'<text class="lw" x="950" y="310" text-anchor="middle">SWD</text>';
+
+const C={gnd:'var(--ink)',v33:'var(--v33)',bat:'var(--bat)',sck:'var(--sck)',mosi:'var(--mosi)',miso:'var(--miso)',cs:'var(--cs)',ce:'var(--ce)',irq:'var(--irq)',adc:'var(--adc)',sda:'var(--sda)'};
+const L=[['gnd','GND'],['v33','3.3 V'],['bat','Panel + / cell + / LOAD+'],['sck','SCK / SCL (clock)'],['sda','SDA (I²C data)'],['mosi','MOSI'],['miso','MISO'],['cs','Chip select'],['ce','CE'],['irq','IRQ'],['adc','Voltage sense (PA0 panel, PA1 cell)']];
+document.getElementById('legend').innerHTML=L.map(([k,t])=>`<li><i style="background:${C[k]}"></i>${t}</li>`).join('');
+const row=r=>`<tr><td><span class="sw" style="background:${C[r[3]]}"></span><b>${r[0]}</b></td><td><b>${r[1]}</b></td><td>${r[2]}</td></tr>`;
+document.getElementById('t-nrf').innerHTML=[
+ ['1 GND','G','Ground (bottom row, 2nd pin)','gnd'],['2 VCC','3.3','3.3 V, shared with BME280','v33'],
+ ['3 CE','PB0','Chip enable (GPIO)','ce'],['4 CSN','PA4','Chip select (SPI1 NSS, software)','cs'],
+ ['5 SCK','PA5','SPI1 clock','sck'],['6 MOSI','PA7','SPI1 MOSI','mosi'],['7 MISO','PA6','SPI1 MISO','miso'],
+ ['8 IRQ','PB1','Interrupt, active low (EXTI1)','irq']].map(row).join('');
+document.getElementById('t-bme').innerHTML=[
+ ['VCC','3.3','3.3 V (bottom row)','v33'],['GND','G','Ground (bottom row)','gnd'],
+ ['SCL','PB10','I2C2 clock','sck'],['SDA','PB11','I2C2 data','sda']].map(row).join('');
+document.getElementById('t-pwr').innerHTML=[
+ ['Panel + / −','Charger PV+ / PV−','6 V, 1 W','bat'],['Cell + / −','Charger B+ / B−','18650 (protected)','bat'],
+ ['Charger LOAD+ (or cell +)','Blue Pill 5V','Into the 4A2D regulator','bat'],['Charger LOAD− (or cell −)','Blue Pill G','Top row','gnd'],
+ ['Panel + → 2 MΩ → PA0 → 1 MΩ → GND','PA0 (ADC IN0)','100 nF from PA0 to GND; reads panel ÷ 3 (7 V → 2.3 V), ~2 µA in sun','adc'],
+ ['Cell + (charger B+) → 1 MΩ → PA1 → 1 MΩ → GND','PA1 (ADC IN1)','100 nF from PA1 to GND; reads cell ÷ 2, ~2 µA','adc']]
+ .map(r=>`<tr><td><span class="sw" style="background:${C[r[3]]}"></span>${r[0]}</td><td><b>${r[1]}</b></td><td>${r[2]}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

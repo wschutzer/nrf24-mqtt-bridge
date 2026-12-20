@@ -1,0 +1,16 @@
+[package]
+name = "nrf24-bridge"
+version = "1.0.0"
+edition = "2024"
+description = "nRF24L01 sensor station -> MQTT bridge for the Raspberry Pi (native, no Python)"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

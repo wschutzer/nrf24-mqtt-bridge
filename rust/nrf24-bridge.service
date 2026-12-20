@@ -1,0 +1,35 @@
+# Template: install.sh fills in @USER@, @GROUP@ and @PROJECT@ and installs it as
+# /etc/systemd/system/nrf24-bridge.service. Don't copy it by hand.
+[Unit]
+Description=nRF24 sensor station -> MQTT bridge (native, Rust)
+Documentation=file://@PROJECT@/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# notify: systemd knows when the radio is listening; the watchdog restarts a hung bridge
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+User=@USER@
+Group=@GROUP@
+SupplementaryGroups=gpio spi
+# radio.lock / radio.request live in the project folder, shared with link.py
+WorkingDirectory=@PROJECT@
+ExecStart=/usr/local/bin/nrf24-bridge --dir @PROJECT@
+# SIGTERM/SIGINT: publishes "offline", powers the radio down, exits
+TimeoutStopSec=10
+Restart=always
+RestartSec=10
+# it needs nothing beyond SPI, GPIO, the network, its config and the project folder
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=@PROJECT@
+ProtectHome=read-only
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/spidev0.0 rw
+DeviceAllow=char-gpiochip rw
+
+[Install]
+WantedBy=multi-user.target
