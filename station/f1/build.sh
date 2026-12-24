@@ -9,11 +9,15 @@ SKETCH=$HERE/${1:-bme280}
 export PATH=$HOME/.local/bin:$PATH
 FQBN=STMicroelectronics:stm32:GenF1:pnum=BLUEPILL_F103C8,upload_method=dfu2Method,usb=CDCgen,xserial=none
 BUILD=$(date +%s)
-[ "$2" = flash ] || arduino-cli compile ${JOBS:+--jobs $JOBS} -b "$FQBN" --output-dir "$SKETCH/build" \
-  --build-property "compiler.cpp.extra_flags=-DFW_BUILD=${BUILD}UL" "$SKETCH" | grep -E "Sketch uses|error" || true
 BIN=$SKETCH/build/$(basename "$SKETCH").ino.bin
+[ "$2" = flash ] || rm -f "$BIN"   # a failed compile must not leave the previous image behind
+[ "$2" = flash ] || arduino-cli compile ${JOBS:+--jobs $JOBS} -b "$FQBN" --output-dir "$SKETCH/build" \
+  --build-property "compiler.cpp.extra_flags=-DFW_BUILD=${BUILD}UL ${EXTRA_FLAGS:-}" "$SKETCH" | grep -E "Sketch uses|error" || true
 [ -f "$BIN" ] || { echo "build failed"; exit 1; }
 [ "$2" = flash ] || echo "build $BUILD -> $BIN"
+# the app (from 0x08002000) must end before the settings page at 0x0800FC00
+SIZE=$(stat -c %s "$BIN")
+[ "$SIZE" -le 56320 ] || { echo "image is $SIZE bytes: it would overwrite the settings page (max 56320)"; exit 1; }
 [ "$2" = upload ] || [ "$2" = flash ] || exit 0
 # Rebooting the board into DFU while it is on the Pi's USB (the old 'B'-over-serial path) has
 # crashed the Pi twice, so the board must already be in DFU: LOAD+ off, BOOT1=1 + reset, THEN USB.

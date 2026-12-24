@@ -16,12 +16,20 @@
 //!   ce_gpio = 22
 //!   irq_gpio = 24            ; "none" to poll instead
 //!   spidev = /dev/spidev0.0
+//!   home_channel = 82        ; where v3 stations go when they lose the bridge (their firmware's HOME_CHANNEL)
+//!
+//!   [nodes]                  ; optional: v3 stations by node id (the bridge logs new ones)
+//!   37 = bme280              ; -> sensor/bme280/s; unnamed nodes go to sensor/node<id>/s
+//!   12 = garden interval=300 ; the bridge sets the station's report interval (10-3600 s)
+//!
+//! Changing [radio] channel moves every v3 station by radio: the bridge stays where they are,
+//! tells each one, and follows when all of them have confirmed.
 //!
 //! Parsed like Python's configparser: `key = value` or `key: value`, keys case-insensitive,
 //! whole-line comments only (a '#' inside a password stays part of it).
 
 use crate::nrf24::RadioConfig;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 pub type Ini = HashMap<String, HashMap<String, String>>;
@@ -61,7 +69,18 @@ pub struct Config {
     pub node: String,
     pub bme_node: String,
     pub radio: RadioConfig,
+    pub home_channel: u8,
+    pub nodes: BTreeMap<u8, NodeCfg>,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeCfg {
+    pub name: String,
+    pub interval: Option<u16>,
+}
+
+/// The v3 stations' built-in channel (HOME_CHANNEL in station/f1/bme280/bme280.ino).
+pub const HOME_CHANNEL: u8 = 82;
 
 impl Default for Config {
     fn default() -> Self {
@@ -72,7 +91,9 @@ impl Default for Config {
             password: None,
             node: "station1".into(),
             bme_node: "bme280".into(),
-            radio: RadioConfig::default(),
+            radio: RadioConfig { channel: HOME_CHANNEL, ..RadioConfig::default() },
+            home_channel: HOME_CHANNEL,
+            nodes: BTreeMap::new(),
         }
     }
 }
@@ -84,6 +105,10 @@ impl Config {
 
     pub fn bme_topic(&self) -> String {
         format!("sensor/{}/s", self.bme_node)
+    }
+
+    pub fn node_name(&self, id: u8) -> String {
+        self.nodes.get(&id).map(|n| n.name.clone()).unwrap_or_else(|| format!("node{id}"))
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -150,6 +175,26 @@ impl Config {
         if let Some(v) = get(r, "spidev") {
             c.radio.spidev = v;
         }
+        if let Some(ch) = num("home_channel", 83)? {
+            c.home_channel = ch as u8;
+        }
+
+        for (k, v) in ini.get("nodes").unwrap_or(&empty) {
+            let id = k.parse::<u8>().ok().filter(|i| (1..=254).contains(i)).ok_or(format!("[nodes] {k}: node ids are 1-254"))?;
+            let mut words = v.split_whitespace();
+            let name = words.next().ok_or(format!("[nodes] {k}: no name"))?.to_string();
+            if !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+                return Err(format!("[nodes] {k}: name {name:?}: letters, digits, - and _ only"));
+            }
+            let mut interval = None;
+            for w in words {
+                match w.strip_prefix("interval=").map(|n| n.parse::<u16>()) {
+                    Some(Ok(n)) if (10..=3600).contains(&n) => interval = Some(n),
+                    _ => return Err(format!("[nodes] {k}: expected interval=10..3600, got {w:?}")),
+                }
+            }
+            c.nodes.insert(id, NodeCfg { name, interval });
+        }
         Ok(c)
     }
 }
@@ -169,7 +214,18 @@ mod tests {
         assert_eq!(c.password.as_deref(), Some("a#b=c:d"));
         assert_eq!(c.status_topic(), "sensor/station1-bridge/s");
         assert_eq!(c.bme_topic(), "sensor/bme280/s");
-        assert_eq!(c.radio.channel, 80);
+        assert_eq!(c.radio.channel, HOME_CHANNEL);
+        assert_eq!(c.node_name(37), "node37");
+    }
+
+    #[test]
+    fn nodes_section() {
+        let c = Config::from_ini(&parse_ini("[mqtt]\n[nodes]\n37 = bme280\n12 = garden interval=300\n")).unwrap();
+        assert_eq!(c.node_name(37), "bme280");
+        assert_eq!(c.nodes[&12], NodeCfg { name: "garden".into(), interval: Some(300) });
+        for bad in ["0 = x", "300 = x", "5 = a/b", "5 = x interval=5", "5 = x every=60"] {
+            assert!(Config::from_ini(&parse_ini(&format!("[mqtt]\n[nodes]\n{bad}\n"))).is_err(), "{bad}");
+        }
     }
 
     #[test]

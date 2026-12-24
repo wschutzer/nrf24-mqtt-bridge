@@ -3,7 +3,12 @@
 The nRF24 → MQTT bridge (it replaced the original Python `bridge.py`): one 460 KB binary, its only dependency is `libc`. It talks to the
 nRF24L01 directly (spidev + GPIO character device), so no pyRF24 or Python is needed.
 
-* **Same behaviour on the air and on MQTT.** It uses SAFE (ch 80, 250 kbps), pipe 1 `1Node` and
+* **Station protocol v3** ([docs/protocol.md](../docs/protocol.md), `src/proto.rs`): self-describing
+  reports from any number of stations, named under `[nodes]`, published to `sensor/<name>/s`.
+  Commands go out on the ACK payloads: the bridge moves the stations to `[radio] channel` and
+  follows them, sets their report interval, and finds stations that fell back to the home channel.
+  What it knows about them is kept in `nodes.state`.
+* **Old reports still work.** ch 82, 250 kbps, pipe 1 `1Node` and
   pipe 2 `2Node`, the Pi's PA at MAX with the LNA bit set, auto-ACK and dynamic payloads. Every `BM` report
   (v1, or v2 with `lux`) goes to `sensor/bme280/s` (retained, QoS 1). v1 reports are byte-for-byte
   in the old Python bridge's format: the rounding matches Python's `round()` for every value. A report resent after a lost ACK (same runs + build) is

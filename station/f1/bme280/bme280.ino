@@ -5,18 +5,25 @@
 // report to the Pi, then Stop mode until the RTC alarm. The RTC runs from the internal LSI
 // (~40 kHz, no crystal); its prescaler is re-measured against the 8 MHz crystal now and then.
 //
-// Flash layout: dapboot DFU bootloader at 0x08000000 (8 KB), this app at 0x08002000.
-// Upload (no jumper): send 'B' on the USB serial port (station/f1/bmewatch.py --dfu), then
-//   dfu-util -d 1209:db42 -D build/bme280.ino.bin        (station/f1/build.sh does both)
+// Flash layout: dapboot DFU bootloader at 0x08000000 (8 KB), this app at 0x08002000, settings
+// (node id, channel, interval) in the last 1 KB page at 0x0800FC00 (a DFU upload keeps them).
+// Upload: station/f1/build.sh bme280 upload (board already in DFU, see the README).
 //
 // Wiring: BME280 and BH1750 share I2C2: SCL PB10 / SDA PB11 (BH1750 ADDR to GND -> 0x23,
 //         or to 3.3 V -> 0x5C; both are found automatically). nRF24 SPI1 (PA5/PA6/PA7), CSN PA4, CE PB0.
 //         Battery sense PA1 (1M/1M divider), panel sense PA0 (2M/1M divider): fitted
 //         (swapped from the original plan to match the board as wired, 2026-12-12).
 //
-// Radio: SAFE settings (ch 80, 250 kbps, CRC16, dynamic payloads, ACK payloads), TX address
-// "2Node" = the Pi's pipe 2, so this station never takes the Pi's ACK payloads meant for
-// station1 on pipe 1. Report packet 'BM' v2 (32 bytes, see struct Report; the Rust bridge decodes v1 and v2).
+// Radio: station protocol v3 (docs/protocol.md): 250 kbps, CRC16, dynamic payloads, ACK payloads,
+// TX address "2Node" (the Pi's pipe 2), shared by every v3 station. Every message fits in 24
+// bytes, one RF24Network frame, so the same payloads can later travel over a mesh.
+//   'R' report: node id, layout id, runs, flags, link stats, then the values only
+//   'I' info:   channel, home channel, interval, build, chip UID     (at start, every hour, on request)
+//   'L' layout: which quantity each value is and its size            (sent with 'I')
+// The node id comes from the chip UID (or from the bridge); the bridge names nodes in its config.
+// Commands come back on the bridge's ACK payloads ('C': channel, interval, node id, send info);
+// they are stored in flash. A station that gets no ACK for FALLBACK_S returns to HOME_CHANNEL,
+// where the bridge looks for strays.
 //
 // Sleep: Stop mode (~20 uA chip; RAM, registers and GPIO kept). The RTC alarm (EXTI line 17)
 // wakes the CPU, which simply continues after WFI on the 8 MHz HSI; the 72 MHz clock is restored
@@ -42,10 +49,14 @@
 #define BAT_RATIO 2.0f                  // 1M / 1M
 #define SOL_RATIO 3.0f                  // e.g. 2M / 1M (panel up to ~7 V open circuit)
 
-static const uint16_t INTERVAL_S = 60;
+static const uint8_t HOME_CHANNEL = 82;   // 2400 + 82 MHz: chosen by the 2026-12-24 band survey
+static const uint16_t DEFAULT_INTERVAL_S = 60;
+#ifndef FALLBACK_S
+#define FALLBACK_S 1800UL               // no ACK for this long: back to HOME_CHANNEL (-D for bench tests)
+#endif
 static const uint32_t USB_WAIT_MS = 10000;
 static const uint8_t SEND_TRIES = 3;
-static const uint32_t CAL_EVERY = 60;   // re-measure the LSI every this many wakes
+static const uint32_t INFO_EVERY = 60;  // 'I' + 'L' every this many wakes (and LSI re-measure)
 static const uint32_t WDT_STEP_S = 3;   // Stop-mode slice: must stay below the ~6.5 s watchdog
 
 // ---- backup registers (16 bit each; DR1 belongs to dapboot: 0x4F42 = enter DFU) ----------
@@ -54,37 +65,91 @@ static const uint16_t BK_MAGIC = 0xB280;
 enum { R_MAGIC = 2, R_RUNS_LO = 3, R_RUNS_HI = 4, R_LOST = 6, R_PHASE = 8 };  // runs survive resets
 #define PHASE(p) (BK(R_PHASE) = (p))    // last step reached: printed at the next start (diagnostics)
 
-struct __attribute__((packed)) Report {   // 32 bytes
-  char magic[2];       // 'B','M'
-  uint8_t ver;         // 2 (v1 had pres as uint32 Pa and no lux)
-  uint8_t flags;       // F_*
-  uint32_t runs;       // reports since the backup domain was last reset (power loss)
-  int16_t temp;        // 0.01 C
-  uint16_t hum;        // 0.01 %RH; HUM_NONE when the sensor is a BMP280 (no humidity)
-  uint16_t pres;       // 2 Pa units (0..131070 Pa)
-  uint16_t lux;        // < 0x8000: lux; else (lux & 0x7FFF) * 4 lux (up to ~131000 lx)
-  uint16_t vdd;        // mV, MCU supply
-  uint16_t bat;        // mV, battery (0 if not fitted)
-  uint16_t sol;        // mV, solar panel (0 if not fitted)
-  uint8_t tries;       // low nibble: attempt number of this packet (1..SEND_TRIES);
-                       // high nibble: auto-retransmits the previous delivered report needed (0-15)
-  uint8_t lost;        // reports lost (unacknowledged) since the last delivered one
-  uint16_t awakeMs;    // the previous wake: alarm to back in Stop mode
-  uint16_t interval;   // s
-  uint32_t build;      // firmware build (Unix time)
+// ---- protocol v3 (keep in step with rust/src/proto.rs and docs/protocol.md) ----------------
+enum { F_COLD = 1, F_WDT = 2, F_USB = 4, F_FALLBACK = 8 };
+enum { SZ_U8 = 0, SZ_U16 = 1, SZ_I16 = 2, SZ_I32 = 3 };          // descriptor bits 6-7
+enum { Q_TEMP = 1, Q_HUM = 2, Q_PRES = 3, Q_LUX = 4, Q_VDD = 5, Q_BAT = 6, Q_SOL = 7, Q_AWAKE = 8 };
+enum { OP_CHANNEL = 1, OP_INTERVAL = 2, OP_NODE = 3, OP_INFO = 4 };
+static const uint16_t NONE16 = 0xFFFF;  // "no value" for u16 fields
+static const int16_t NONE_I16 = INT16_MIN;
+static const uint8_t MAX_PAYLOAD = 24;
+struct Meas {   // one wake's readings; NONE* = missing
+  int16_t temp = NONE_I16;
+  uint16_t hum = NONE16, pres = NONE16, lux = NONE16, vdd = 0, bat = 0, sol = 0, awake = 0;
 };
-static_assert(sizeof(Report) == 32, "report must be 32 bytes");
-static const uint16_t HUM_NONE = 0xFFFF;
-enum { F_SENSOR_OK = 1, F_BAT = 2, F_SOL = 4, F_COLD = 8, F_USB = 16, F_WDT = 32, F_PA_LOW = 64, F_LUX = 128 };
-// Transmit power: always MAX with the LNA bit set (the strongest this module can do; HIGH
-// without LNA, copied from station1, did not reach 20 m). No fallback: a lost report never
-// lowers the power. F_PA_LOW stays defined for the bridge but is never set.
-static uint8_t lastArc = 0;
+static const uint8_t REPORT_HEADER = 8;
 
+static const uint8_t LAYOUT[] = {       // the order of the values in every 'R'
+  Q_TEMP | SZ_I16 << 6, Q_HUM | SZ_U16 << 6, Q_PRES | SZ_U16 << 6, Q_LUX | SZ_U16 << 6, Q_VDD | SZ_U16 << 6,
+#if HAVE_BAT_SENSE
+  Q_BAT | SZ_U16 << 6,
+#endif
+#if HAVE_SOL_SENSE
+  Q_SOL | SZ_U16 << 6,
+#endif
+  Q_AWAKE | SZ_U16 << 6,
+};
+static_assert(REPORT_HEADER + 2 * sizeof LAYOUT <= MAX_PAYLOAD, "report must fit in 24 bytes");
+
+static uint8_t crc8(const uint8_t *d, uint8_t n) {     // CRC-8, poly 0x07, init 0
+  uint8_t c = 0;
+  while (n--) { c ^= *d++; for (uint8_t i = 0; i < 8; i++) c = c & 0x80 ? (c << 1) ^ 0x07 : c << 1; }
+  return c;
+}
+static uint32_t fnv1a(const uint8_t *d, uint8_t n) {
+  uint32_t h = 2166136261UL;
+  while (n--) { h ^= *d++; h *= 16777619UL; }
+  return h;
+}
+static const uint8_t *uid() { return (const uint8_t *)UID_BASE; }   // 96-bit unique ID
+
+// ---- settings in flash ---------------------------------------------------------------------
+struct __attribute__((packed)) Settings {
+  uint16_t magic;      // 0x5E73
+  uint8_t node;        // 1..254
+  uint8_t channel;     // 0..83
+  uint16_t interval;   // s, 10..3600
+  uint16_t crc;        // crc8 of the bytes before, in the low byte
+};
+static const uint32_t SETTINGS_ADDR = 0x0800FC00;     // last 1 KB page of the 64 KB flash
+static const uint16_t SETTINGS_MAGIC = 0x5E73;
+static Settings cfg;
+
+static void watchdogFeed();
+static uint8_t defaultNode() { return crc8(uid(), 12) % 254 + 1; }
+static void settingsLoad() {
+  const Settings *s = (const Settings *)SETTINGS_ADDR;
+  if (s->magic == SETTINGS_MAGIC && s->crc == crc8((const uint8_t *)s, 6) && s->node >= 1 && s->node <= 254 &&
+      s->channel <= 83 && s->interval >= 10 && s->interval <= 3600) {
+    cfg = *s;
+    return;
+  }
+  cfg.magic = SETTINGS_MAGIC; cfg.node = defaultNode(); cfg.channel = HOME_CHANNEL; cfg.interval = DEFAULT_INTERVAL_S;
+}
+static bool settingsSave() {
+  cfg.magic = SETTINGS_MAGIC; cfg.crc = crc8((const uint8_t *)&cfg, 6);
+  if (memcmp((const void *)SETTINGS_ADDR, &cfg, sizeof cfg) == 0) return true;
+  watchdogFeed();                                   // the page erase takes ~20 ms
+  HAL_FLASH_Unlock();
+  FLASH_EraseInitTypeDef e = {};
+  e.TypeErase = FLASH_TYPEERASE_PAGES; e.PageAddress = SETTINGS_ADDR; e.NbPages = 1;
+  uint32_t err = 0;
+  bool ok = HAL_FLASHEx_Erase(&e, &err) == HAL_OK;
+  const uint16_t *src = (const uint16_t *)&cfg;
+  for (uint8_t i = 0; ok && i < sizeof cfg / 2; i++)
+    ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, SETTINGS_ADDR + 2 * i, src[i]) == HAL_OK;
+  HAL_FLASH_Lock();
+  return ok && memcmp((const void *)SETTINGS_ADDR, &cfg, sizeof cfg) == 0;
+}
+
+static uint8_t lastArc = 0;
 RF24 radio(PB0, PA4);
 static const uint8_t TX_ADDRESS[6] = "2Node";
 static bool radioOk = false, usbMode = false, coldStart = false, wdtReset = false;
+static bool fellBack = false, needInfo = true;
+static int16_t pendingChannel = -1;     // applied after this wake's messages
 static uint32_t runs = 0;
+
 
 // ---- BME280 ------------------------------------------------------------------------------
 static uint8_t bmeAddr = 0;
@@ -150,7 +215,7 @@ static uint32_t compH(int32_t adc) {        // %RH * 1024
   v = v < 0 ? 0 : v; v = v > 419430400 ? 419430400 : v;
   return (uint32_t)(v >> 12);
 }
-static bool bmeMeasure(Report &r) {
+static bool bmeMeasure(Meas &m) {
   if (!bmeAddr && !bmeFind()) return false;
   // forced mode, x1 oversampling T/P/H, filter off (Bosch "weather monitoring"): <= 9.3 ms
   if ((!isBmp && !bmeWr(0xF2, 0x01)) || !bmeWr(0xF4, 0x25)) { bmeAddr = 0; return false; }
@@ -161,9 +226,11 @@ static bool bmeMeasure(Report &r) {
   int32_t aP = (int32_t)d[0] << 12 | d[1] << 4 | d[2] >> 4;
   int32_t aT = (int32_t)d[3] << 12 | d[4] << 4 | d[5] >> 4;
   int32_t aH = d[6] << 8 | d[7];
-  r.temp = (int16_t)compT(aT);
-  r.pres = (uint16_t)((compP(aP) / 256 + 1) / 2);
-  r.hum = isBmp ? HUM_NONE : (uint16_t)((compH(aH) * 100 + 512) / 1024);
+  int32_t t = compT(aT);
+  m.temp = t <= NONE_I16 ? NONE_I16 + 1 : (int16_t)t;
+  uint32_t p = (compP(aP) / 256 + 1) / 2;
+  m.pres = p >= NONE16 ? NONE16 - 1 : (uint16_t)p;
+  m.hum = isBmp ? NONE16 : (uint16_t)((compH(aH) * 100 + 512) / 1024);   // BMP280: no humidity
   return true;
 }
 
@@ -351,40 +418,92 @@ static void radioInit() {
   radio.enableAckPayload();
   radio.openWritingPipe(TX_ADDRESS);
   radio.stopListening();
-  radio.setChannel(80);
+  radio.setChannel(cfg.channel);
   radio.setDataRate(RF24_250KBPS);
   radio.setPALevel(RF24_PA_MAX, true);               // full power, LNA bit on
-  radio.setRetries(5, 15);
+  radio.setRetries(5, 15);                           // 1500 us apart: room for an ACK payload at 250k
   radio.flush_rx(); radio.flush_tx();
 }
 
 static void radioPowerDown() { if (radioOk) radio.powerDown(); }
 static void radioPowerUp() { if (radioOk) radio.powerUp(); }   // RF24 waits the 5 ms start-up
 
-static bool sendReport(Report &r) {
-  if (!radioOk) return false;
+// 'C' node op arg_lo arg_hi [uid hash, 4 bytes, OP_NODE only]
+static void handleCommand(const uint8_t *c, uint8_t n) {
+  if (n < 5 || c[0] != 'C' || c[1] != cfg.node) return;
+  uint16_t arg = c[3] | c[4] << 8;
+  switch (c[2]) {
+    case OP_CHANNEL:
+      if (arg > 83) return;                          // outside the 2.4 GHz ISM band: refused
+      if (arg != cfg.channel) { cfg.channel = arg; settingsSave(); pendingChannel = arg; }
+      fellBack = false;
+      break;
+    case OP_INTERVAL:
+      if (arg < 10 || arg > 3600) return;
+      if (arg != cfg.interval) { cfg.interval = arg; settingsSave(); }
+      break;
+    case OP_NODE: {                                  // only for the chip with this UID (ids can collide)
+      if (n < 9 || arg < 1 || arg > 254) return;
+      uint32_t h = c[5] | c[6] << 8 | (uint32_t)c[7] << 16 | (uint32_t)c[8] << 24;
+      if (h != fnv1a(uid(), 12)) return;
+      if (arg != cfg.node) { cfg.node = arg; settingsSave(); }
+      break;
+    }
+    case OP_INFO:
+      break;
+    default:
+      return;
+  }
+  needInfo = true;                                   // the reply: 'I' + 'L' with the new settings
+}
+
+// Returns the attempt that got through (1..SEND_TRIES), 0 if none did. Commands riding on the
+// ACK payloads are handled right away.
+static uint8_t sendPacket(uint8_t *buf, uint8_t len, bool report) {
+  if (!radioOk) return 0;
   for (uint8_t t = 1; t <= SEND_TRIES; t++) {
-    r.tries = t | (lastArc << 4);
-    if (radio.write(&r, sizeof r)) {
-      lastArc = radio.getARC();                     // retransmits this delivery needed: in the next report
-      while (radio.available()) { uint8_t junk[32]; radio.read(junk, radio.getDynamicPayloadSize()); }
-      return true;                                  // ACK payloads (future commands) are ignored for now
+    if (report) buf[6] = (buf[6] & 0x0F) | t << 4;
+    if (radio.write(buf, len)) {
+      if (report) lastArc = radio.getARC();          // retransmits this delivery needed: in the next report
+      while (radio.available()) {
+        uint8_t n = radio.getDynamicPayloadSize(), a[32];
+        if (n == 0 || n > 32) { radio.flush_rx(); break; }
+        radio.read(a, n);
+        handleCommand(a, n);
+      }
+      return t;
     }
     watchdogFeed();
     delay(20 + (micros() & 63));
   }
-  return false;
+  return 0;
+}
+
+static void sendInfo() {
+  uint8_t p[MAX_PAYLOAD], n = 0;
+  p[n++] = 'I'; p[n++] = cfg.node; p[n++] = cfg.channel; p[n++] = HOME_CHANNEL;
+  p[n++] = cfg.interval; p[n++] = cfg.interval >> 8;
+  uint32_t b = FW_BUILD;
+  for (uint8_t i = 0; i < 4; i++) p[n++] = b >> 8 * i;
+  memcpy(p + n, uid(), 12); n += 12;
+  p[n++] = 3;                                        // protocol version
+  sendPacket(p, n, false);
+  n = 0;
+  p[n++] = 'L'; p[n++] = cfg.node; p[n++] = crc8(LAYOUT, sizeof LAYOUT); p[n++] = sizeof LAYOUT;
+  memcpy(p + n, LAYOUT, sizeof LAYOUT); n += sizeof LAYOUT;
+  sendPacket(p, n, false);
 }
 
 static char line[280];
-static void printReport(const Report &r, bool ok) {
+static void printReport(const Meas &m, uint8_t attempt) {
+  uint32_t lux = m.lux == NONE16 ? 0 : m.lux & 0x8000 ? (m.lux & 0x7FFFUL) * 4 : m.lux;
   snprintf(line, sizeof line,
-           "#%lu T %d.%02d C  H %u.%02u %%  P %lu.%02lu hPa  L %lu lx  Vdd %u  bat %u  sol %u mV  %s (try %u)%s%s  lost %u  prev awake %u ms",
-           (unsigned long)r.runs, r.temp / 100, abs(r.temp % 100), r.hum / 100, r.hum % 100,
-           (unsigned long)(r.pres * 2 / 100), (unsigned long)(r.pres * 2 % 100),
-           (unsigned long)(r.lux & 0x8000 ? (r.lux & 0x7FFFUL) * 4 : r.lux), r.vdd, r.bat, r.sol,
-           ok ? "sent" : "NOT ACKED", r.tries & 0x0F, r.flags & F_SENSOR_OK ? "" : "  SENSOR MISSING",
-           r.flags & F_LUX ? "" : "  LIGHT SENSOR MISSING", r.lost, r.awakeMs);
+           "node %u ch %u #%lu T %d.%02d C  H %u.%02u %%  P %lu.%02lu hPa  L %lu lx  Vdd %u  bat %u  sol %u mV  %s (try %u)%s%s  lost %lu  prev awake %u ms",
+           cfg.node, cfg.channel, (unsigned long)runs, m.temp / 100, abs(m.temp % 100), m.hum / 100, m.hum % 100,
+           (unsigned long)(m.pres * 2UL / 100), (unsigned long)(m.pres * 2UL % 100), (unsigned long)lux,
+           m.vdd, m.bat, m.sol, attempt ? "sent" : "NOT ACKED", attempt,
+           m.temp == NONE_I16 ? "  SENSOR MISSING" : "", m.lux == NONE16 ? "  LIGHT SENSOR MISSING" : "",
+           (unsigned long)BK(R_LOST), m.awake);
   Serial.println(line);
 }
 
@@ -403,11 +522,12 @@ static uint16_t bootPrevPhase;
 
 static void printBoot() {
   snprintf(line, sizeof line, "boot: reset cause %s%s%s%s%s| previous run's last step %04X | runs %lu | "
-           "RTC PRL %lu (LSI %lu Hz measured) | build %lu",
+           "RTC PRL %lu (LSI %lu Hz measured) | build %lu | node %u, ch %u (home %u), every %u s",
            bootCsr & RCC_CSR_PINRSTF ? "pin " : "", bootCsr & RCC_CSR_PORRSTF ? "power-on " : "",
            bootCsr & RCC_CSR_SFTRSTF ? "software " : "", bootCsr & RCC_CSR_IWDGRSTF ? "WATCHDOG " : "",
            bootCsr & RCC_CSR_LPWRRSTF ? "low-power " : "", bootPrevPhase, (unsigned long)runs,
-           (unsigned long)rtcPrescaler(), (unsigned long)calHz, (unsigned long)FW_BUILD);
+           (unsigned long)rtcPrescaler(), (unsigned long)calHz, (unsigned long)FW_BUILD,
+           cfg.node, cfg.channel, HOME_CHANNEL, cfg.interval);
   Serial.println(line);
 }
 
@@ -426,6 +546,7 @@ void setup() {
   PHASE(0x0100);
   wdtReset = bootCsr & RCC_CSR_IWDGRSTF;
   coldStart = !wdtReset;
+  settingsLoad();
 
   Serial.begin(115200);
   if (coldStart) {                                   // give a terminal USB_WAIT_MS to open
@@ -453,34 +574,47 @@ void setup() {
 }
 
 static uint16_t lastAwakeMs = 0;
+static void put16(uint8_t *p, uint8_t &n, uint16_t v) { p[n++] = v; p[n++] = v >> 8; }
 
 void loop() {
-  Report r = {};
-  r.magic[0] = 'B'; r.magic[1] = 'M'; r.ver = 2;
-  r.runs = runs;
-  r.interval = INTERVAL_S;
-  r.build = FW_BUILD;
-  r.awakeMs = lastAwakeMs;
-  r.lost = BK(R_LOST) > 255 ? 255 : BK(R_LOST);
+  uint32_t lost = BK(R_LOST);
+  if (lost * cfg.interval >= FALLBACK_S && cfg.channel != HOME_CHANNEL) {
+    cfg.channel = HOME_CHANNEL;                      // lost the bridge: wait for it where it looks for strays
+    settingsSave();
+    if (radioOk) radio.setChannel(HOME_CHANNEL);
+    fellBack = needInfo = true;
+  }
+  Meas m;
+  m.awake = lastAwakeMs;
   bool luxRunning = luxStart();                      // converts while the rest is measured
-  if (bmeMeasure(r)) r.flags |= F_SENSOR_OK;
-  r.vdd = vddMv();
-  if (HAVE_BAT_SENSE) { r.bat = senseMv(BAT_PIN, BAT_RATIO, r.vdd); r.flags |= F_BAT; }
-  if (HAVE_SOL_SENSE) { r.sol = senseMv(SOL_PIN, SOL_RATIO, r.vdd); r.flags |= F_SOL; }
+  bmeMeasure(m);
+  m.vdd = vddMv();
+  if (HAVE_BAT_SENSE) m.bat = senseMv(BAT_PIN, BAT_RATIO, m.vdd);
+  if (HAVE_SOL_SENSE) m.sol = senseMv(SOL_PIN, SOL_RATIO, m.vdd);
   uint32_t lux;
-  if (luxRunning && luxFinish(lux)) { r.lux = luxEncode(lux); r.flags |= F_LUX; }
-  if (coldStart) r.flags |= F_COLD;
-  if (wdtReset) r.flags |= F_WDT;
+  if (luxRunning && luxFinish(lux)) m.lux = luxEncode(lux);
   if (Serial) usbMode = true;
-  if (usbMode) r.flags |= F_USB;
-  bool ok = sendReport(r);
+  uint8_t flags = (coldStart ? F_COLD : 0) | (wdtReset ? F_WDT : 0) | (usbMode ? F_USB : 0) | (fellBack ? F_FALLBACK : 0);
+
+  uint8_t p[MAX_PAYLOAD], n = 0;
+  p[n++] = 'R'; p[n++] = cfg.node; p[n++] = crc8(LAYOUT, sizeof LAYOUT);
+  p[n++] = runs; p[n++] = runs >> 8; p[n++] = runs >> 16;
+  p[n++] = flags;                                    // the attempt goes into bits 4-5
+  p[n++] = lastArc << 4 | (lost > 15 ? 15 : lost);
+  put16(p, n, (uint16_t)m.temp); put16(p, n, m.hum); put16(p, n, m.pres); put16(p, n, m.lux); put16(p, n, m.vdd);
+  if (HAVE_BAT_SENSE) put16(p, n, m.bat);
+  if (HAVE_SOL_SENSE) put16(p, n, m.sol);
+  put16(p, n, m.awake);
+  uint8_t attempt = sendPacket(p, n, true);
   PHASE(0x0500);
-  BK(R_LOST) = ok ? 0 : (BK(R_LOST) < 65535 ? BK(R_LOST) + 1 : 65535);
+  BK(R_LOST) = attempt ? 0 : (lost < 65535 ? lost + 1 : 65535);
+  for (uint8_t round = 0; attempt && needInfo && round < 2; round++) { needInfo = false; sendInfo(); }
+  if (pendingChannel >= 0) { radio.setChannel(pendingChannel); pendingChannel = -1; }   // from the next wake on
   coldStart = wdtReset = false;
 
   if (usbMode && Serial) {                           // terminal open: stay awake, print, wait
-    printReport(r, ok);
-    uint32_t next = millis() + INTERVAL_S * 1000UL;
+    printReport(m, attempt);
+    uint32_t next = millis() + cfg.interval * 1000UL;
     while ((int32_t)(next - millis()) > 0 && Serial) { watchdogFeed(); checkCommand(); delay(10); }
     if (Serial) { countRun(); awakeStart = millis(); return; }
   }
@@ -488,9 +622,9 @@ void loop() {
   uint32_t awake = millis() - awakeStart;
   lastAwakeMs = awake > 65535 ? 65535 : awake;
   PHASE(0x0600);
-  sleepFor(INTERVAL_S);
+  sleepFor(cfg.interval);
   awakeStart = millis();
   PHASE(0x0700);
   countRun();
-  if (runs % CAL_EVERY == 0) calibrateLsi();
+  if (runs % INFO_EVERY == 0) { calibrateLsi(); needInfo = true; }
 }

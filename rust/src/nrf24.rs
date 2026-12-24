@@ -184,6 +184,7 @@ const R_REGISTER: u8 = 0x00;
 const W_REGISTER: u8 = 0x20;
 const R_RX_PAYLOAD: u8 = 0x61;
 const FLUSH_TX: u8 = 0xE1;
+const W_ACK_PAYLOAD: u8 = 0xA8;
 const FLUSH_RX: u8 = 0xE2;
 const ACTIVATE: u8 = 0x50;
 const R_RX_PL_WID: u8 = 0x60;
@@ -211,6 +212,7 @@ const CONFIG_RX: u8 = 0x20 | 0x10 | 0x08 | 0x04 | 0x02 | 0x01;
 const CONFIG_OFF: u8 = 0x20 | 0x10 | 0x08 | 0x04;
 const RX_DR: u8 = 0x40;
 const RX_EMPTY: u8 = 0x01;
+const TX_EMPTY: u8 = 0x10;
 
 /// What to listen on. Defaults are link.py's SAFE config.
 #[derive(Clone, Debug)]
@@ -397,6 +399,32 @@ impl Radio {
             self.irq_proven = true;
         }
         Ok(out)
+    }
+
+    /// Queue a payload for the next ACK on `pipe` (commands to the stations). The chip keeps up
+    /// to three; the bridge keeps at most one in it.
+    pub fn load_ack(&self, pipe: u8, data: &[u8]) -> io::Result<()> {
+        self.command(W_ACK_PAYLOAD | (pipe & 7), data, &mut []).map(|_| ())
+    }
+
+    /// No ACK payload waiting (the last one went out with an ACK, or none was loaded).
+    pub fn tx_empty(&self) -> io::Result<bool> {
+        Ok(self.read_reg(FIFO_STATUS)? & TX_EMPTY != 0)
+    }
+
+    pub fn flush_tx(&self) -> io::Result<()> {
+        self.command(FLUSH_TX, &[], &mut []).map(|_| ())
+    }
+
+    /// Retune (0-83 only). The receiver goes to standby for the change.
+    pub fn set_channel(&mut self, ch: u8) -> io::Result<()> {
+        let ch = ch.min(83);
+        self.ce.set(false)?;
+        self.write_reg(RF_CH, &[ch])?;
+        self.cfg.channel = ch;
+        self.ce.set(true)?;
+        std::thread::sleep(Duration::from_micros(200)); // PLL settles in 130 us
+        Ok(())
     }
 
     pub fn status(&self) -> io::Result<u8> {

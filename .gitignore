@@ -13,6 +13,8 @@ station/f1/dapboot/
 # runtime files (radio sharing with link.py, lgpio notify pipes)
 radio.lock
 radio.request
+nodes.state
+nodes.tmp
 .lgd-nfy*
 
 # local backups and measurement logs (kept on the Pi, not in the repo)
